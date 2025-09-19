@@ -1,0 +1,199 @@
+(define-constant CONTRACT_OWNER tx-sender)
+(define-constant ERR_NOT_AUTHORIZED (err u100))
+(define-constant ERR_INSTITUTION_NOT_FOUND (err u101))
+(define-constant ERR_BADGE_NOT_FOUND (err u102))
+(define-constant ERR_ALREADY_EXISTS (err u103))
+(define-constant ERR_INVALID_PARAMS (err u104))
+
+(define-data-var next-institution-id uint u1)
+(define-data-var next-badge-id uint u1)
+
+(define-map institutions 
+  { institution-id: uint }
+  {
+    name: (string-ascii 100),
+    wallet: principal,
+    verified: bool,
+    created-at: uint
+  }
+)
+
+(define-map institution-admins
+  { institution-id: uint, admin: principal }
+  { authorized: bool }
+)
+
+(define-map badges
+  { badge-id: uint }
+  {
+    institution-id: uint,
+    student: principal,
+    course-name: (string-ascii 100),
+    course-code: (string-ascii 20),
+    completion-date: uint,
+    grade: (string-ascii 10),
+    credits: uint,
+    ipfs-hash: (string-ascii 100),
+    verified: bool,
+    issued-at: uint
+  }
+)
+
+(define-map student-badges
+  { student: principal, badge-id: uint }
+  { active: bool }
+)
+
+(define-map institution-students
+  { institution-id: uint, student: principal }
+  { enrolled: bool }
+)
+
+(define-read-only (get-institution (institution-id uint))
+  (map-get? institutions { institution-id: institution-id })
+)
+
+(define-read-only (get-badge (badge-id uint))
+  (map-get? badges { badge-id: badge-id })
+)
+
+(define-read-only (is-institution-admin (institution-id uint) (admin principal))
+  (default-to false (get authorized (map-get? institution-admins { institution-id: institution-id, admin: admin })))
+)
+
+(define-read-only (get-student-badge (student principal) (badge-id uint))
+  (map-get? student-badges { student: student, badge-id: badge-id })
+)
+
+(define-read-only (verify-badge (badge-id uint))
+  (match (map-get? badges { badge-id: badge-id })
+    badge (and (get verified badge) 
+               (match (map-get? institutions { institution-id: (get institution-id badge) })
+                 institution (get verified institution)
+                 false))
+    false
+  )
+)
+
+(define-read-only (get-next-institution-id)
+  (var-get next-institution-id)
+)
+
+(define-read-only (get-next-badge-id)
+  (var-get next-badge-id)
+)
+
+(define-public (register-institution (name (string-ascii 100)) (wallet principal))
+  (let ((institution-id (var-get next-institution-id)))
+    (asserts! (> (len name) u0) ERR_INVALID_PARAMS)
+    (map-set institutions 
+      { institution-id: institution-id }
+      {
+        name: name,
+        wallet: wallet,
+        verified: false,
+        created-at: stacks-block-height
+      }
+    )
+    (map-set institution-admins
+      { institution-id: institution-id, admin: wallet }
+      { authorized: true }
+    )
+    (var-set next-institution-id (+ institution-id u1))
+    (ok institution-id)
+  )
+)
+
+(define-public (verify-institution (institution-id uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (is-some (map-get? institutions { institution-id: institution-id })) ERR_INSTITUTION_NOT_FOUND)
+    (map-set institutions 
+      { institution-id: institution-id }
+      (merge (unwrap-panic (map-get? institutions { institution-id: institution-id }))
+             { verified: true })
+    )
+    (ok true)
+  )
+)
+
+(define-public (add-institution-admin (institution-id uint) (admin principal))
+  (begin
+    (asserts! (is-institution-admin institution-id tx-sender) ERR_NOT_AUTHORIZED)
+    (map-set institution-admins
+      { institution-id: institution-id, admin: admin }
+      { authorized: true }
+    )
+    (ok true)
+  )
+)
+
+(define-public (enroll-student (institution-id uint) (student principal))
+  (begin
+    (asserts! (is-institution-admin institution-id tx-sender) ERR_NOT_AUTHORIZED)
+    (asserts! (is-some (map-get? institutions { institution-id: institution-id })) ERR_INSTITUTION_NOT_FOUND)
+    (map-set institution-students
+      { institution-id: institution-id, student: student }
+      { enrolled: true }
+    )
+    (ok true)
+  )
+)
+
+(define-public (issue-badge 
+  (institution-id uint)
+  (student principal)
+  (course-name (string-ascii 100))
+  (course-code (string-ascii 20))
+  (completion-date uint)
+  (grade (string-ascii 10))
+  (credits uint)
+  (ipfs-hash (string-ascii 100))
+)
+  (let ((badge-id (var-get next-badge-id))
+        (current-height stacks-block-height))
+    (asserts! (is-institution-admin institution-id tx-sender) ERR_NOT_AUTHORIZED)
+    (asserts! (> (len course-name) u0) ERR_INVALID_PARAMS)
+    (asserts! (> (len course-code) u0) ERR_INVALID_PARAMS)
+    (asserts! (> credits u0) ERR_INVALID_PARAMS)
+    (map-set badges
+      { badge-id: badge-id }
+      {
+        institution-id: institution-id,
+        student: student,
+        course-name: course-name,
+        course-code: course-code,
+        completion-date: completion-date,
+        grade: grade,
+        credits: credits,
+        ipfs-hash: ipfs-hash,
+        verified: true,
+        issued-at: current-height
+      }
+    )
+    (map-set student-badges
+      { student: student, badge-id: badge-id }
+      { active: true }
+    )
+    (var-set next-badge-id (+ badge-id u1))
+    (ok badge-id)
+  )
+)
+
+(define-public (revoke-badge (badge-id uint))
+  (begin
+    (asserts! (is-some (map-get? badges { badge-id: badge-id })) ERR_BADGE_NOT_FOUND)
+    (let ((badge (unwrap-panic (map-get? badges { badge-id: badge-id }))))
+      (asserts! (is-institution-admin (get institution-id badge) tx-sender) ERR_NOT_AUTHORIZED)
+      (map-set badges
+        { badge-id: badge-id }
+        (merge badge { verified: false })
+      )
+      (map-set student-badges
+        { student: (get student badge), badge-id: badge-id }
+        { active: false }
+      )
+      (ok true)
+    )
+  )
+)
