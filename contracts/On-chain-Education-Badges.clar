@@ -197,3 +197,78 @@
     )
   )
 )
+
+
+(define-read-only (batch-verify-badges (badge-ids (list 20 uint)))
+  (map verify-badge badge-ids)
+)
+
+(define-read-only (get-institution-badge-count (institution-id uint))
+  (let ((institution (map-get? institutions { institution-id: institution-id })))
+    (if (is-some institution)
+      (ok (fold count-institution-badges (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18 u19 u20) 
+        { institution-id: institution-id, count: u0 }))
+      ERR_INSTITUTION_NOT_FOUND))
+)
+
+(define-private (count-institution-badges (badge-id uint) (context { institution-id: uint, count: uint }))
+  (let ((badge (map-get? badges { badge-id: badge-id })))
+    (if (and (is-some badge) 
+             (is-eq (get institution-id (unwrap-panic badge)) (get institution-id context)))
+      { institution-id: (get institution-id context), count: (+ (get count context) u1) }
+      context))
+)
+
+(define-read-only (get-student-credentials (student principal))
+  (ok { 
+    wallet: student,
+    badge-count: (fold count-student-badges (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18 u19 u20) 
+      { student: student, count: u0 }),
+    verified: true
+  })
+)
+
+(define-private (count-student-badges (badge-id uint) (context { student: principal, count: uint }))
+  (let ((student-badge (map-get? student-badges { student: (get student context), badge-id: badge-id })))
+    (if (and (is-some student-badge) (get active (unwrap-panic student-badge)))
+      { student: (get student context), count: (+ (get count context) u1) }
+      context))
+)
+
+(define-read-only (get-badge-authenticity-score (badge-id uint))
+  (match (map-get? badges { badge-id: badge-id })
+    badge (let (
+      (institution (map-get? institutions { institution-id: (get institution-id badge) }))
+      (student-badge (map-get? student-badges { student: (get student badge), badge-id: badge-id })))
+      (ok {
+        badge-verified: (get verified badge),
+        institution-verified: (if (is-some institution) (get verified (unwrap-panic institution)) false),
+        badge-active: (if (is-some student-badge) (get active (unwrap-panic student-badge)) false),
+        authenticity-score: (if (and (get verified badge) 
+                                     (is-some institution)
+                                     (get verified (unwrap-panic institution))
+                                     (is-some student-badge)
+                                     (get active (unwrap-panic student-badge)))
+                                u100
+                                (if (get verified badge) u50 u0))
+      }))
+    ERR_BADGE_NOT_FOUND)
+)
+
+(define-read-only (check-cross-institution-credentials (student principal) (institution-ids (list 10 uint)))
+  (ok (map check-student-institution-link
+    (map build-student-institution-tuple institution-ids)))
+)
+
+(define-private (build-student-institution-tuple (institution-id uint))
+  { institution-id: institution-id }
+)
+
+(define-private (check-student-institution-link (institution-data { institution-id: uint }))
+  (let ((enrollment (map-get? institution-students 
+    { institution-id: (get institution-id institution-data), student: tx-sender })))
+    {
+      institution-id: (get institution-id institution-data),
+      enrolled: (if (is-some enrollment) (get enrolled (unwrap-panic enrollment)) false)
+    })
+)
