@@ -5,6 +5,12 @@
 (define-constant ERR_ALREADY_EXISTS (err u103))
 (define-constant ERR_INVALID_PARAMS (err u104))
 
+(define-constant ERR_EMPLOYER_NOT_FOUND (err u105))
+(define-constant ERR_VERIFICATION_NOT_FOUND (err u106))
+
+(define-data-var next-employer-id uint u1)
+(define-data-var next-verification-id uint u1)
+
 (define-data-var next-institution-id uint u1)
 (define-data-var next-badge-id uint u1)
 
@@ -271,4 +277,100 @@
       institution-id: (get institution-id institution-data),
       enrolled: (if (is-some enrollment) (get enrolled (unwrap-panic enrollment)) false)
     })
+)
+
+(define-map employers
+  { employer-id: uint }
+  {
+    name: (string-ascii 100),
+    wallet: principal,
+    total-verifications: uint,
+    registered-at: uint
+  }
+)
+
+(define-map employer-wallets
+  { wallet: principal }
+  { employer-id: uint }
+)
+
+(define-map verification-history
+  { verification-id: uint }
+  {
+    employer-id: uint,
+    badge-id: uint,
+    verified-at: uint,
+    result: bool
+  }
+)
+
+(define-map badge-verification-count
+  { badge-id: uint }
+  { count: uint }
+)
+
+(define-public (register-employer (name (string-ascii 100)))
+  (let ((employer-id (var-get next-employer-id))
+        (existing-employer (map-get? employer-wallets { wallet: tx-sender })))
+    (asserts! (is-none existing-employer) ERR_ALREADY_EXISTS)
+    (asserts! (> (len name) u0) ERR_INVALID_PARAMS)
+    (map-set employers
+      { employer-id: employer-id }
+      {
+        name: name,
+        wallet: tx-sender,
+        total-verifications: u0,
+        registered-at: stacks-block-height
+      }
+    )
+    (map-set employer-wallets { wallet: tx-sender } { employer-id: employer-id })
+    (var-set next-employer-id (+ employer-id u1))
+    (ok employer-id)
+  )
+)
+
+(define-public (record-verification (badge-id uint))
+  (let ((employer-wallet (map-get? employer-wallets { wallet: tx-sender }))
+        (verification-id (var-get next-verification-id))
+        (verification-result (verify-badge badge-id)))
+    (asserts! (is-some employer-wallet) ERR_EMPLOYER_NOT_FOUND)
+    (asserts! (is-some (map-get? badges { badge-id: badge-id })) ERR_BADGE_NOT_FOUND)
+    (let ((employer-id (get employer-id (unwrap-panic employer-wallet)))
+          (employer-data (unwrap-panic (map-get? employers { employer-id: (get employer-id (unwrap-panic employer-wallet)) }))))
+      (map-set verification-history
+        { verification-id: verification-id }
+        {
+          employer-id: employer-id,
+          badge-id: badge-id,
+          verified-at: stacks-block-height,
+          result: verification-result
+        }
+      )
+      (map-set employers
+        { employer-id: employer-id }
+        (merge employer-data { total-verifications: (+ (get total-verifications employer-data) u1) })
+      )
+      (map-set badge-verification-count
+        { badge-id: badge-id }
+        { count: (+ (default-to u0 (get count (map-get? badge-verification-count { badge-id: badge-id }))) u1) }
+      )
+      (var-set next-verification-id (+ verification-id u1))
+      (ok { verification-id: verification-id, result: verification-result })
+    )
+  )
+)
+
+(define-read-only (get-employer (employer-id uint))
+  (map-get? employers { employer-id: employer-id })
+)
+
+(define-read-only (get-employer-by-wallet (wallet principal))
+  (match (map-get? employer-wallets { wallet: wallet })
+    employer-wallet (map-get? employers { employer-id: (get employer-id employer-wallet) })
+    none
+  )
+)
+
+(define-read-only (get-badge-verification-count (badge-id uint))
+  (default-to u0 (get count (map-get? badge-verification-count { badge-id: badge-id })))
 )
